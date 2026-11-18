@@ -1,4 +1,4 @@
-function [drive, s] = tracker_vna(s, lock, p, f0_guess, w_guess)
+function [drive, s] = tracker_vna(s, lock, p, f0_guess, w_guess, n_meas, Bn_known)
 % TRACKER_VNA  Swept-frequency (VNA style) tracker.
 %
 % Steps the drive through a list of frequencies around the resonance. At each
@@ -11,10 +11,16 @@ function [drive, s] = tracker_vna(s, lock, p, f0_guess, w_guess)
 %   [drive, s] = tracker_vna([], [], p)       first call, sets up the state
 %   [drive, s] = tracker_vna(s, lock, p)      every block after that
 % The other trackers also call it with f0_guess and w_guess to run a sweep
-% centered where they think the resonance is.
+% centered where they think the resonance is, optionally n_meas to
+% average longer at each point, and Bn_known to reuse a leakage measurement.
+%
+% Leakage: sweeps 2 to 4 fit the C0 leakage along with the fork and average
+% it (s.Bn, leakage per Hz). After that it is held fixed and subtracted, and
+% only the fork is fitted. Leakage depends only on the capacitor mismatch,
+% so it does not change with temperature.
 %
 %   lock   lock-in output from the block that just ran (see lockin.m)
-%   drive  what to send next block: drive.f (Hz), drive.pm, drive.tau_lockin
+%   drive  what to send next block: drive.f (Hz), drive.tau_lockin
 %   s      state kept between blocks. s.f0 and s.width are the current
 %          estimates (NaN until the first sweep finishes).
 
@@ -22,6 +28,7 @@ function [drive, s] = tracker_vna(s, lock, p, f0_guess, w_guess)
     N_points  = 25;      % points per sweep
     span      = 3;       % sweep covers f0 +/- span*width
     n_measure = 2;       % blocks averaged at each point
+    n_leak    = 3;       % sweeps used to measure the leakage (after the first)
     tau_lock  = 2e-3;    % s, lock-in time constant. Long is fine here because we
                          % are waiting for the fork to settle anyway.
 
@@ -30,8 +37,11 @@ function [drive, s] = tracker_vna(s, lock, p, f0_guess, w_guess)
         if nargin < 4, f0_guess = p.f0_nom; end   % start at the datasheet frequency
         if nargin < 5, w_guess  = 500;      end   % Hz, deliberately wide first guess
         s.f0 = NaN;  s.width = NaN;  s.A_peak = NaN;  s.phi_ref = NaN;
+        s.Bn = NaN;  s.Bn_sum = 0;  s.nB = 0;   % leakage per Hz, not yet known
+        if nargin >= 7, s.Bn = Bn_known; end
         s.sweeps_done = 0;
         s.new_reading = false;
+        if nargin >= 6, n_measure = n_meas; end
         s.n_measure = n_measure;
         s.tau_lock  = tau_lock;
         s = start_sweep(s, f0_guess, w_guess, N_points, span, p);
@@ -53,13 +63,23 @@ function [drive, s] = tracker_vna(s, lock, p, f0_guess, w_guess)
 
         if s.k > numel(s.f_list)                % sweep finished: fit it
             Z = s.X_list + 1j*s.Y_list;          % complex response at each point
-            [f0, width, A_peak, phi_ref, ok] = lorentz_fit(s.f_list, Z);
+            if isnan(s.Bn)
+                [f0, width, A_peak, phi_ref, ok, B] = lorentz_fit(s.f_list, Z);
+            else
+                [f0, width, A_peak, phi_ref, ok] = lorentz_fit(s.f_list, Z, s.Bn);
+            end
             if ok && width < 4*s.w_sweep        % sanity check on the fit
                 s.f0 = f0;  s.width = width;  s.A_peak = A_peak;
                 % phi_ref is the phase at resonance. The TIA, gain stage and
                 % lock-in add their own phase, so it isn't 0 (the TIA alone
                 % gives 180 deg). The PLL locks to this value.
                 s.phi_ref = phi_ref;
+                % Still learning the leakage? Average sweeps 2 to 1+n_leak.
+                if isnan(s.Bn) && s.sweeps_done >= 1
+                    s.Bn_sum = s.Bn_sum + B/mean(s.f_list);
+                    s.nB = s.nB + 1;
+                    if s.nB == n_leak, s.Bn = s.Bn_sum/n_leak; end
+                end
                 s.sweeps_done = s.sweeps_done + 1;
                 s.new_reading = true;
                 s = start_sweep(s, f0, width, N_points, span, p);
@@ -71,7 +91,6 @@ function [drive, s] = tracker_vna(s, lock, p, f0_guess, w_guess)
     end
 
     drive.f = s.f_list(s.k);
-    drive.pm = [];
     drive.tau_lockin = s.tau_lock;
 end
 

@@ -7,7 +7,6 @@ function [lock, zL] = lockin(v, ph, tau, zL, p)
 %   zL   filter state carried between blocks ([] to start fresh)
 %
 %   lock.X, lock.Y    block-average output, 1 x ntones
-%   lock.Xs, lock.Ys  output at every sample, N x ntones (PDH needs these)
 %
 % How it works: if v = A*cos(ph + phi), then
 %       v*2*cos(ph)  = A*cos(phi) + (a term at twice the frequency)
@@ -31,7 +30,6 @@ function [lock, zL] = lockin(v, ph, tau, zL, p)
     [Xs, zL.X] = filter(alpha, [1, alpha-1], I, zL.X);
     [Ys, zL.Y] = filter(alpha, [1, alpha-1], Q, zL.Y);
 
-    lock.Xs = Xs;   lock.Ys = Ys;
     lock.X  = mean(Xs, 1);
     lock.Y  = mean(Ys, 1);
 end

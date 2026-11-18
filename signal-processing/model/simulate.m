@@ -1,10 +1,11 @@
 function log = simulate(method, p)
 % SIMULATE  Run the whole readout over time with one tracking method.
 %
-%   log = simulate('vna', p)     method is 'vna', 'pll', 'dfrt' or 'pdh'
+%   log = simulate('vna', p)     method is 'vna', 'pll', 'pllcal' or 'dfrt'
 %
 % Time is cut into blocks (p.T_block, 10 ms). In each block:
-%   1. the fridge is at temperature T, which sets the fork's Rm and Lm
+%   1. the fridge is at temperature T, which sets the fork's Rm and Lm,
+%      and the readout box has warmed up by dTe, which drifts its parts
 %   2. the drive plays the frequency the tracker asked for
 %   3. fork -> TIA (+ noise, + C0 feedthrough) -> gain and ADC -> lock-in
 %   4. the tracker reads the lock-in and picks the next drive frequency
@@ -33,33 +34,38 @@ function log = simulate(method, p)
     log.f0_est  = NaN(1, p.Nblocks);
     log.w_est   = NaN(1, p.Nblocks);
     log.w_true  = NaN(1, p.Nblocks);
+    log.f0_true = NaN(1, p.Nblocks);
+    log.dTe     = NaN(1, p.Nblocks);
     log.f_drive = NaN(1, p.Nblocks);
     log.new     = false(1, p.Nblocks);
 
     for k = 1:p.Nblocks
         t0 = p.t_blk(k);
 
-        % 1. Fork at this block's temperature (only rebuilt when T changes,
-        %    since c2d is slow). Keeping the old filter state when the
-        %    coefficients change is a small approximation, fine for slow changes.
+        % 1. Fork at this block's temperature. c2d is slow, so the fork is only
+        %    rebuilt once T has moved by 0.1% (0.005 mK at 5 mK, far below
+        %    the noise). Keeping the old filter state when the coefficients
+        %    change is a small approximation, fine for slow changes.
         T = p.T_true(k);
-        if T ~= T_prev
+        if ~(abs(T - T_prev) < 1e-3*T)
             [Rm, Lm, w_true] = fork_params(T, p);
             [bF, aF] = fork_filter(Rm, Lm, p);
             T_prev = T;
         end
 
+        % Room-temperature electronics drifted to this time (see drift_params.m)
+        [pk, dTe] = drift_params(p, t0);
+
         % 2. Drive. If the number of tones changed (e.g. DFRT going from a
         %    one-tone sweep to two tones), restart the phases.
         if numel(ph) ~= numel(drive.f), ph = zeros(1, numel(drive.f)); end
-        [v_drive, ph_all, ph] = make_drive(drive.f, ph, t0, drive.pm, p);
+        [v_drive, ph_all, ph] = make_drive(drive.f, ph, pk);
 
         % 3. Signal chain
         [i_fork, zF]  = filter(bF, aF, v_drive, zF);
-        [v_tia, fe]   = frontend(i_fork, v_drive, fe, p);
-        v_adc         = adc(v_tia, p);
+        [v_tia, fe]   = frontend(i_fork, v_drive, fe, pk);
+        v_adc         = adc(v_tia, pk);
         [lock, zL]    = lockin(v_adc, ph_all, drive.tau_lockin, zL, p);
-        lock.t0 = t0;
 
         % 4. Tracker
         log.f_drive(k) = drive.f(1);
@@ -67,6 +73,8 @@ function log = simulate(method, p)
 
         % 5. Log
         log.w_true(k) = w_true;
+        log.f0_true(k) = 1/(2*pi*sqrt(Lm*p.Cm));
+        log.dTe(k)    = dTe;
         log.f0_est(k) = state.f0;
         log.w_est(k)  = state.width;
         log.T_est(k)  = width_to_T(state.width, p);

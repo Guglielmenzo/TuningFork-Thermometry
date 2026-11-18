@@ -4,30 +4,34 @@
 clear; close all;
 
 p = params();
-methods = {'vna', 'pll', 'dfrt', 'pdh'};
+methods = {'vna', 'pll', 'pllcal', 'dfrt'};
 
 for i = 1:numel(methods)
     logs{i} = simulate(methods{i}, p);
     res(i)  = evaluate(logs{i}, p);
 end
 
-% ---- Summary table ----
-fprintf('\n%-6s %10s %12s', 'method', 'first (s)', 'update (s)');
-for L = res(1).levels, fprintf('   %4.1f mK RMS', L.T_mK); end
+% ---- Summary table: mean / RMS error in each temperature band ----
+fprintf('\n%-6s %9s %10s', 'method', 'first(s)', 'update(s)');
+for B = res(1).bands, fprintf('   %2d-%2d mK mean/RMS', B.lo, B.hi); end
 fprintf('\n');
 for i = 1:numel(res)
-    fprintf('%-6s %10.2f %12.3f', upper(res(i).method), res(i).t_first, res(i).update_interval);
-    for L = res(i).levels, fprintf('   %8.3f mK', L.rms_mK); end
+    fprintf('%-6s %9.2f %10.3f', upper(res(i).method), res(i).t_first, res(i).update_interval);
+    for B = res(i).bands, fprintf('   %+7.3f / %5.3f   ', B.mean_mK, B.rms_mK); end
     fprintf('\n');
 end
 
-% ---- Overlay of temperature error ----
-figure('Name', 'All methods');
+% ---- Overlay of the 10 s averaged temperature error (drift) ----
+% Averaging over 10 s removes most of the noise, so what is left is the
+% slow bias each method builds up. This is where recalibration should help.
+figure('Name', 'All methods: drift');
+n10 = round(10/p.T_block);
 hold on;
 for i = 1:numel(logs)
-    plot(logs{i}.t, (logs{i}.T_est - logs{i}.T_true)*1e3);
+    e = (logs{i}.T_est - logs{i}.T_true)*1e3;
+    plot(logs{i}.t, movmean(e, n10, 'omitnan'), 'LineWidth', 1.5);
 end
-plot(p.t_blk([1 end]), [1 1], 'k--', p.t_blk([1 end]), [-1 -1], 'k--');
-hold off; grid on; ylim([-3 3]);
-xlabel('time (s)'); ylabel('T_{est} - T_{true} (mK)');
+plot(p.t_blk([1 end]), [0 0], 'k:');
+hold off; grid on; ylim([-0.5 0.5]);
+xlabel('time (s)'); ylabel('10 s average of T_{est} - T_{true} (mK)');
 legend(upper(methods), 'Location', 'best');

@@ -3,17 +3,17 @@ function res = evaluate(log, p)
 %
 %   res = evaluate(log, p)
 %
-% Reports, for each temperature the run holds:
-%   - mean and RMS error of T_est - T_true (mK). Target is +/-1 mK.
-%   - settle time: how long after the temperature changed until the
-%     estimate (averaged over 1 s) is within 1 mK and stays there
-% and overall:
+% Reports:
 %   - time to the first valid reading
 %   - average time between new readings (target: under 30 s)
+%   - mean and RMS error of T_est - T_true (mK) in temperature bands
+%     (target: +/-1 mK). The first p.T_hold seconds are skipped, since
+%     that is where the trackers are still finding the resonance.
+%     Mean error = bias (drift, calibration). RMS includes noise too.
 
     err_mK = (log.T_est - log.T_true)*1e3;
     t = log.t;
-    n1 = round(1/p.T_block);           % blocks in 1 s
+    T_mK = log.T_true*1e3;
 
     res.method = log.method;
     i_first = find(~isnan(log.T_est), 1);
@@ -25,47 +25,44 @@ function res = evaluate(log, p)
     fprintf('First valid reading: %.2f s\n', res.t_first);
     fprintf('Average update interval: %.3f s\n', res.update_interval);
 
-    % Split the run into stretches of constant temperature
-    edges = [1, find(diff(log.T_true) ~= 0) + 1, numel(t) + 1];
-    res.levels = [];
+    % ---- Error in temperature bands ----
+    edges = [5 7 10 15 20 30];                 % mK
+    use   = t >= p.T_hold & ~isnan(err_mK);
+    res.bands = [];
     for j = 1:numel(edges) - 1
-        idx = edges(j):edges(j+1) - 1;
-        e   = err_mK(idx);
-        % 1 s moving average of the error, restarted at each temperature change
-        % (dividing by the number of points so far for the first second)
-        ea  = filter(ones(1, n1), 1, e)./min(1:numel(e), n1);
-        % Settle time: first point after which the averaged error stays under 1 mK
-        bad = find(isnan(ea) | abs(ea) > 1, 1, 'last');
-        if isempty(bad), i_set = 1; else, i_set = bad + 1; end
-        if i_set > numel(idx)
-            t_set = NaN;                  % never settled in this stretch
-            e_ok  = e(~isnan(e));
-        else
-            t_set = t(idx(i_set)) - t(idx(1));
-            e_ok  = e(i_set:end);         % only judge accuracy once settled
-        end
-        L.T_mK    = log.T_true(idx(1))*1e3;
-        L.settle  = t_set;
-        L.mean_mK = mean(e_ok);
-        L.rms_mK  = sqrt(mean(e_ok.^2));
-        res.levels = [res.levels, L];
-        fprintf('T = %5.1f mK: settle %6.2f s, error mean %+6.3f mK, RMS %6.3f mK\n', ...
-                L.T_mK, L.settle, L.mean_mK, L.rms_mK);
+        in = use & T_mK >= edges(j) & T_mK <= edges(j+1);
+        if ~any(in), continue; end
+        B.lo = edges(j);  B.hi = edges(j+1);
+        B.mean_mK = mean(err_mK(in));
+        B.rms_mK  = sqrt(mean(err_mK(in).^2));
+        res.bands = [res.bands, B];
+        fprintf('%4.0f-%2.0f mK: error mean %+6.3f mK, RMS %6.3f mK\n', ...
+                B.lo, B.hi, B.mean_mK, B.rms_mK);
     end
 
     % ---- Plots ----
     figure('Name', upper(log.method));
-    subplot(3,1,1);
-    plot(t, log.T_true*1e3, 'k', t, log.T_est*1e3, 'b');
-    ylabel('T (mK)'); legend('true', 'estimate', 'Location', 'best'); grid on;
+    subplot(4,1,1);
+    plot(t, T_mK, 'k', t, log.T_est*1e3, 'b');
+    ylabel('T (mK)'); legend('true', 'estimate', 'Location', 'northeast'); grid on;
     title([upper(log.method) ' tracker']);
 
-    subplot(3,1,2);
-    plot(t, err_mK, 'b', t([1 end]), [1 1], 'r--', t([1 end]), [-1 -1], 'r--');
+    subplot(4,1,2);
+    % Raw error (noise) plus a 10 s moving average (drift). The average
+    % hides the block-to-block scatter, so any slow bias becomes visible.
+    n10 = round(10/p.T_block);
+    plot(t, err_mK, 'Color', [0.6 0.7 1]); hold on;
+    plot(t, movmean(err_mK, n10, 'omitnan'), 'k', 'LineWidth', 1.5);
+    plot(t([1 end]), [1 1], 'r--', t([1 end]), [-1 -1], 'r--'); hold off;
     ylabel('error (mK)'); ylim([-3 3]); grid on;
 
-    subplot(3,1,3);
+    subplot(4,1,3);
     plot(t, log.f_drive - p.f0_nom, 'Color', [0.6 0.6 0.6]); hold on;
-    plot(t, log.f0_est - p.f0_nom, 'b'); hold off;
-    ylabel('f - 32768 (Hz)'); xlabel('time (s)'); legend('drive', 'f0 estimate', 'Location', 'best'); grid on;
+    plot(t, log.f0_true - p.f0_nom, 'k', t, log.f0_est - p.f0_nom, 'b--'); hold off;
+    ylabel('f - 32768 (Hz)'); ylim([-400 200]); grid on;
+    legend('drive', 'true f0', 'f0 estimate', 'Location', 'northeast');
+
+    subplot(4,1,4);
+    plot(t, log.dTe, 'r');
+    ylabel('box warm-up (K)'); xlabel('time (s)'); grid on;
 end

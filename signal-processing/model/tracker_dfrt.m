@@ -12,6 +12,9 @@ function [drive, s] = tracker_dfrt(s, lock, p)
 % f0 -/+ width/2 the two tones are at +45 and -45 deg: 90 deg apart. Error
 % e2 = (phi1 - phi2) - pi/2 ~ (D - width)/width, so  D = D - k2*e2*D.
 % When both loops settle, fc = f0 and D = width.
+%
+% Leakage: the start-up sweep measures the C0 leakage (lorentz_fit.m), and
+% it is subtracted from each tone before taking amplitude and phase.
 
     % ---------------- Settings ----------------
     k1 = 0.3;  k2 = 0.3;  % loop gains (1 would correct the full error each block)
@@ -35,9 +38,10 @@ function [drive, s] = tracker_dfrt(s, lock, p)
             if s.vna.new_reading
                 s.f0 = s.vna.f0;  s.width = s.vna.width;  s.new_reading = true;
             end
-            if s.vna.sweeps_done >= 2
+            if ~isnan(s.vna.Bn)            % sweeps done and leakage measured
                 s.fc = s.vna.f0;
                 s.D  = s.vna.width;
+                s.Bn = s.vna.Bn;           % leakage per Hz, measured by the sweeps
                 s.wait = ceil(5*tau_lock/p.T_block);   % lock-in settles to the new tau
                 s.mode = 'track';
             else
@@ -48,8 +52,11 @@ function [drive, s] = tracker_dfrt(s, lock, p)
             if s.wait > 0
                 s.wait = s.wait - 1;
             else
-                A   = hypot(lock.X, lock.Y);           % [A1 A2]
-                phi = atan2(lock.Y, lock.X);           % [phi1 phi2]
+                % Remove the leakage measured in the sweep from each tone
+                fk  = [s.fc - s.D/2, s.fc + s.D/2];    % tone frequencies just used
+                Zf  = lock.X + 1j*lock.Y - s.Bn*fk;
+                A   = abs(Zf);                         % [A1 A2]
+                phi = angle(Zf);                       % [phi1 phi2]
 
                 e1 = (A(2) - A(1))/(A(1) + A(2));
                 e2 = angle(exp(1j*(phi(1) - phi(2)))) - pi/2;
@@ -63,6 +70,5 @@ function [drive, s] = tracker_dfrt(s, lock, p)
     end
 
     drive.f = [s.fc - s.D/2, s.fc + s.D/2];
-    drive.pm = [];
     drive.tau_lockin = tau_lock;
 end
