@@ -1,1 +1,3 @@
-Record=TopLevelDocument|FileName=Tuning_Fork_Thermometry.SchDoc|SheetNumber=1
+Record=TopLevelDocument|FileName=Tuning_Fork_MCU.SchDoc|SheetNumber=3
+Record=NoMainPathDocument|SourceDocument=Tuning_Fork_MCU.SchDoc|FileName=Tuning_Fork_Power.SchDoc|SheetNumber=2
+Record=NoMainPathDocument|SourceDocument=Tuning_Fork_MCU.SchDoc|FileName=Tuning_Fork_Thermometry.SchDoc|SheetNumber=1
